@@ -4,7 +4,7 @@ import { deriveStatus, type SubmissionStatus } from "./types";
 import { hasSeparateHod } from "@/lib/workflow-route";
 import { restrictPdrChanges } from "@/lib/pdr-form-data";
 import { mergeMidYearReviewIntoForm, normalizeMidYearReview, restrictMidYearChanges, type MidYearReviewData, type MidYearRole } from "@/lib/mid-year-review";
-import { mergePerformanceExpectationIntoForm, normalizePerformanceExpectation, type ExpectationWorkflowStage, type PerformanceExpectationData } from "@/lib/performance-expectation";
+import { hasValidJobDescription, mergePerformanceExpectationIntoForm, normalizePerformanceExpectation, type ExpectationWorkflowStage, type PerformanceExpectationData } from "@/lib/performance-expectation";
 
 export type StaffRecord = { id: string; employee_id: string; full_name: string; email: string | null; department: string | null; position: string | null; category: string | null; manager_email: string | null; hod_name: string | null; hod_email?: string | null; head_of_division: string | null; head_of_division_email?: string | null; is_manager: boolean; is_confirmation_staff: boolean; account_invited_at?: string | null; account_activated_at?: string | null };
 export type WorkflowStage = "employee_draft" | "returned" | "manager_review" | "hod_endorsement" | "hr_review" | "completed";
@@ -127,6 +127,7 @@ export async function savePerformanceExpectation(input:{cycleId:string;staffId:s
   if(isSuperior&&current.workflow.stage!=="superior_review")throw new Error("The employee must submit this Performance Expectation before the direct superior can update it.");
   if(isEmployee&&!['employee_draft','superior_review'].includes(next))throw new Error("Employees can only save or submit to their direct superior.");
   if(isSuperior&&!['superior_review','returned','completed'].includes(next))throw new Error("The direct superior can return or complete this form.");
+  if(next==="superior_review"&&(!input.data.selectedLevel||!hasValidJobDescription(input.data.jobDescription)))throw new Error("Choose the correct expectation level and attach a valid PDF, DOC or DOCX Job Description (maximum 2 MB) before submitting.");
   const now=new Date().toISOString();const safe:PerformanceExpectationData={...input.data,acknowledgement:{...input.data.acknowledgement},workflow:{...current.workflow,stage:next,returnReason:input.returnReason?.trim()||"",returnedAt:input.returnReason?now:""}};
   if(next==="superior_review"&&current.workflow.stage!=="superior_review")safe.workflow.employeeSubmittedAt=now;
   if(next==="completed")safe.workflow.managerCompletedAt=now;

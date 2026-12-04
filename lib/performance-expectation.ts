@@ -1,6 +1,9 @@
 export type ExpectationLevel="senior-management"|"managerial"|"executive"|"non-executive";
 export type ExpectationWorkflowStage="employee_draft"|"superior_review"|"returned"|"completed";
+export type JobDescriptionAttachment={name:string;type:string;size:number;dataUrl:string;uploadedAt:string};
 export type PerformanceExpectationData={
+  selectedLevel:ExpectationLevel|"";
+  jobDescription:JobDescriptionAttachment|null;
   expectationDate:string;
   discussionNotes:string;
   acknowledgement:{employeeConfirmed:boolean;employeeDate:string;managerConfirmed:boolean;managerDate:string};
@@ -39,6 +42,7 @@ export const performanceExpectations:ExpectationRow[]=[
 export function expectationLevel(category:string|null|undefined):ExpectationLevel{const value=category?.trim().toLowerCase()||"";if(value.includes("director")||value.includes("senior management"))return"senior-management";if(value.includes("manager"))return"managerial";if(value.includes("non")&&value.includes("executive"))return"non-executive";return"executive"}
 export function expectationLevelLabel(level:ExpectationLevel){return level==="senior-management"?"Senior Management (Director)":level==="managerial"?"Managerial":level==="non-executive"?"Non-Executive":"Executive"}
 export function expectationsForLevel(level:ExpectationLevel){return performanceExpectations.filter(row=>!(row.group.startsWith("5.")&&!["senior-management","managerial"].includes(level))).map(row=>({group:row.group,competency:row.competency,expectation:row.levels[level]}))}
-export function createDefaultPerformanceExpectation():PerformanceExpectationData{return{expectationDate:"",discussionNotes:"",acknowledgement:{employeeConfirmed:false,employeeDate:"",managerConfirmed:false,managerDate:""},workflow:{stage:"employee_draft",employeeSubmittedAt:"",managerCompletedAt:"",returnReason:"",returnedAt:""}}}
+export function hasValidJobDescription(value:JobDescriptionAttachment|null|undefined){const extension=value?.name.split('.').pop()?.toLowerCase();return !!value&&!!extension&&['pdf','doc','docx'].includes(extension)&&value.size>0&&value.size<=2*1024*1024&&value.dataUrl.startsWith('data:')&&value.dataUrl.includes(';base64,')}
+export function createDefaultPerformanceExpectation():PerformanceExpectationData{return{selectedLevel:"",jobDescription:null,expectationDate:"",discussionNotes:"",acknowledgement:{employeeConfirmed:false,employeeDate:"",managerConfirmed:false,managerDate:""},workflow:{stage:"employee_draft",employeeSubmittedAt:"",managerCompletedAt:"",returnReason:"",returnedAt:""}}}
 export function normalizePerformanceExpectation(value:unknown):PerformanceExpectationData{const base=createDefaultPerformanceExpectation();if(!value||typeof value!=="object"||Array.isArray(value))return base;const stored=value as Partial<PerformanceExpectationData>;return{...base,...stored,acknowledgement:{...base.acknowledgement,...stored.acknowledgement},workflow:{...base.workflow,...stored.workflow}}}
-export function mergePerformanceExpectationIntoForm(currentForm:unknown,expectation:PerformanceExpectationData){const form=currentForm&&typeof currentForm==="object"&&!Array.isArray(currentForm)?currentForm as Record<string,unknown>:{};return{...form,performanceExpectation:expectation}}
+export function mergePerformanceExpectationIntoForm(currentForm:unknown,expectation:PerformanceExpectationData):Record<string,unknown>{const form=currentForm&&typeof currentForm==="object"&&!Array.isArray(currentForm)?currentForm as Record<string,unknown>:{};return{...form,performanceExpectation:expectation}}
