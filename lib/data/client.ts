@@ -72,19 +72,37 @@ export async function getMidYearReview(cycleId: string, staffId: string): Promis
   return { id:data.id,cycle_id:data.cycle_id,staff_id:data.staff_id,status,review_data:reviewData };
 }
 
-export async function saveMidYearReview(input: { cycleId: string; staffId: string; data: MidYearReviewData; role: MidYearRole }) {
+export async function saveMidYearReview(input: { cycleId: string; staffId: string; data: MidYearReviewData; role: MidYearRole; workflowStage?: WorkflowStage; returnReason?: string }) {
   const teamId = await requireTeamId();
   if (!teamId) throw new Error("Sign in through the company workspace to save the Mid-Year Review.");
   const supabase = createClient();
-  const { data: existing, error: loadError } = await supabase.from("appraisal_submissions").select("id,form_data").eq("cycle_id", input.cycleId).eq("staff_id", input.staffId).single();
+  const { data: existing, error: loadError } = await supabase.from("appraisal_submissions").select("id,form_data,staff!appraisal_submissions_staff_id_fkey!inner(manager_email,hod_email,head_of_division_email)").eq("cycle_id", input.cycleId).eq("staff_id", input.staffId).single();
   if (loadError || !existing) throw new Error("The employee review record could not be loaded.");
   const currentForm=(existing.form_data&&typeof existing.form_data==="object"&&!Array.isArray(existing.form_data)?existing.form_data:{}) as Record<string,unknown>;
+  const currentReview=normalizeMidYearReview(currentForm.midYearReview);
+  const currentStage=currentReview.workflow.stage as WorkflowStage;
+  const workflowStage=input.workflowStage||currentStage;
+  const isHr=input.role==="owner"||input.role==="editor";
+  const reportingLine=(Array.isArray(existing.staff)?existing.staff[0]:existing.staff) as Pick<StaffRecord,"manager_email"|"hod_email"|"head_of_division_email">;
+  const separateHod=hasSeparateHod(reportingLine);
+  const permittedStages:Record<MidYearRole,WorkflowStage[]>={employee:["employee_draft","returned","manager_review"],manager:["returned","manager_review","hod_endorsement","completed"],hod:["manager_review","hod_endorsement","completed"],owner:["employee_draft","returned","manager_review","hod_endorsement","completed"],editor:["employee_draft","returned","manager_review","hod_endorsement","completed"],viewer:[]};
+  if(!permittedStages[input.role].includes(workflowStage))throw new Error("Your role cannot move this Mid-Year Review to the selected stage.");
+  if(input.role==="manager"&&workflowStage==="completed"&&separateHod)throw new Error("This Mid-Year Review must be endorsed by the assigned N+2 approver before it is sent to HR.");
+  if(!isHr&&((input.role==="employee"&&!(["employee_draft","returned"] as WorkflowStage[]).includes(currentStage))||(input.role==="manager"&&currentStage!=="manager_review")||(input.role==="hod"&&currentStage!=="hod_endorsement")||input.role==="viewer"))throw new Error("This Mid-Year Review is read-only at the current workflow stage.");
   const safeData = restrictMidYearChanges(currentForm.midYearReview, input.data, input.role);
-  const status = safeData.acknowledgement.employeeConfirmed && safeData.acknowledgement.managerConfirmed ? "completed" : "draft";
+  const now=new Date().toISOString();
+  safeData.workflow={...currentReview.workflow,stage:workflowStage,returnReason:input.returnReason?.trim()||"",returnedAt:input.returnReason?now:""};
+  if(workflowStage==="manager_review"&&currentStage!=="manager_review")safeData.workflow.employeeSubmittedAt=now;
+  if(currentStage==="manager_review"&&["hod_endorsement","completed"].includes(workflowStage))safeData.workflow.managerSubmittedAt=now;
+  if(currentStage==="hod_endorsement"&&workflowStage==="completed")safeData.workflow.hodEndorsedAt=now;
+  if(workflowStage==="completed")safeData.workflow.hrReviewedAt=now;
+  const status = workflowStage==="completed" ? "completed" : "draft";
   const result = await supabase.from("appraisal_submissions").update({ form_data:mergeMidYearReviewIntoForm(currentForm,safeData),updated_at:new Date().toISOString() }).eq("id", existing.id).select("id").single();
   if (result.error) throw new Error("The Mid-Year Review could not be saved. Please retry.");
-  await writeAudit("mid_year_review_saved", "mid_year_review", result.data.id, { staff_id: input.staffId, status });
-  return { id: result.data.id as string, status, data: safeData };
+  await writeAudit(input.returnReason?"mid_year_review_returned":"mid_year_review_saved", "mid_year_review", result.data.id, { staff_id: input.staffId, status, workflow_stage:workflowStage, from_stage:currentStage, ...(input.returnReason?{reason:input.returnReason}:{}) });
+  let notificationSent:boolean|null=null;
+  if(workflowStage!==currentStage){try{const response=await fetch("/api/notifications/workflow",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({submissionId:existing.id,fromStage:currentStage,toStage:workflowStage,reason:input.returnReason||"",reviewType:"mid-year"})});const notification=await response.json() as {sent?:boolean};notificationSent=!!notification.sent;}catch{notificationSent=false;}}
+  return { id: result.data.id as string, status, data: safeData, notificationSent };
 }
 
 export async function saveSubmission(input: { id?: string; cycleId: string; staffId: string; dueDate: string; submissionDate: string | null; rating: string | null; reviewerName: string | null; comments: string | null }) {

@@ -1,4 +1,5 @@
 export type MidYearRole = "owner" | "editor" | "viewer" | "manager" | "hod" | "employee";
+export type MidYearWorkflowStage = "employee_draft" | "returned" | "manager_review" | "hod_endorsement" | "hr_review" | "completed";
 
 export type MidYearKpi = { kra: string; kpi: string; actionPlan: string };
 export type MidYearTraining = { competency: string; type: string; programme: string; priority: string; targetDate: string; expectedResult: string };
@@ -9,6 +10,7 @@ export type MidYearReviewData = {
   kpis: MidYearKpi[];
   training: MidYearTraining[];
   acknowledgement: { employeeConfirmed: boolean; employeeDate: string; managerConfirmed: boolean; managerDate: string };
+  workflow: { stage: MidYearWorkflowStage; employeeSubmittedAt: string; managerSubmittedAt: string; hodEndorsedAt: string; hrReviewedAt: string; returnReason: string; returnedAt: string };
 };
 
 export const midYearCompetencies = [
@@ -53,6 +55,7 @@ export function createDefaultMidYearReview(): MidYearReviewData {
     kpis: Array.from({ length: 5 }, () => ({ kra: "", kpi: "", actionPlan: "" })),
     training: Array.from({ length: 3 }, () => ({ competency: "", type: "", programme: "", priority: "", targetDate: "", expectedResult: "" })),
     acknowledgement: { employeeConfirmed: false, employeeDate: "", managerConfirmed: false, managerDate: "" },
+    workflow: { stage: "employee_draft", employeeSubmittedAt: "", managerSubmittedAt: "", hodEndorsedAt: "", hrReviewedAt: "", returnReason: "", returnedAt: "" },
   };
 }
 
@@ -62,6 +65,7 @@ export function normalizeMidYearReview(value: unknown): MidYearReviewData {
   const stored = value as Partial<MidYearReviewData>;
   const particulars = stored.particulars && typeof stored.particulars === "object" ? stored.particulars : defaults.particulars;
   const acknowledgement = stored.acknowledgement && typeof stored.acknowledgement === "object" ? stored.acknowledgement : defaults.acknowledgement;
+  const workflow = stored.workflow && typeof stored.workflow === "object" ? stored.workflow : defaults.workflow;
   const textList = (source: unknown, length: number) => Array.from({ length }, (_, index) => typeof (source as unknown[])?.[index] === "string" ? (source as string[])[index] : "");
   return {
     particulars: { reviewDiscussionDate: particulars.reviewDiscussionDate || "", reviewPeriod: particulars.reviewPeriod || "" },
@@ -75,6 +79,15 @@ export function normalizeMidYearReview(value: unknown): MidYearReviewData {
       managerConfirmed: !!acknowledgement.managerConfirmed,
       managerDate: acknowledgement.managerDate || "",
     },
+    workflow: {
+      stage: ["employee_draft","returned","manager_review","hod_endorsement","hr_review","completed"].includes(workflow.stage) ? workflow.stage : "employee_draft",
+      employeeSubmittedAt: workflow.employeeSubmittedAt || "",
+      managerSubmittedAt: workflow.managerSubmittedAt || "",
+      hodEndorsedAt: workflow.hodEndorsedAt || "",
+      hrReviewedAt: workflow.hrReviewedAt || "",
+      returnReason: workflow.returnReason || "",
+      returnedAt: workflow.returnedAt || "",
+    },
   };
 }
 
@@ -82,6 +95,7 @@ export function restrictMidYearChanges(currentValue: unknown, incomingValue: unk
   const current = normalizeMidYearReview(currentValue);
   if (role === "viewer" || role === "hod") return current;
   const incoming = normalizeMidYearReview(incomingValue);
+  incoming.workflow = current.workflow;
   if (role === "employee") {
     incoming.acknowledgement.managerConfirmed = current.acknowledgement.managerConfirmed;
     incoming.acknowledgement.managerDate = current.acknowledgement.managerDate;

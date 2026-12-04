@@ -7,6 +7,7 @@ test("mid-year review is discussion-based and starts without ratings", () => {
   assert.equal(review.competencyDiscussions.length,midYearCompetencies.length);
   assert.equal(review.behavioralDiscussions.length,midYearBehaviors.length);
   assert.equal("rating" in review,false);
+  assert.equal(review.workflow.stage,"employee_draft");
 });
 
 test("employee cannot overwrite the manager acknowledgement", () => {
@@ -42,4 +43,13 @@ test("saving mid-year data preserves every existing year-end field", () => {
   assert.deepEqual(merged.sectionA,yearEnd.sectionA);
   assert.deepEqual(merged.workflow,yearEnd.workflow);
   assert.equal((merged.midYearReview as typeof review).particulars.reviewPeriod,"January to June 2026");
+});
+
+test("employee edits cannot bypass the independent mid-year approval stage", () => {
+  const current=createDefaultMidYearReview();
+  current.workflow.stage="manager_review";
+  const incoming=createDefaultMidYearReview();
+  incoming.workflow.stage="completed";
+  const saved=restrictMidYearChanges(current,incoming,"employee");
+  assert.equal(saved.workflow.stage,"manager_review");
 });
