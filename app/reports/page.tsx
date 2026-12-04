@@ -5,6 +5,8 @@ import { StatusBadge } from '@/components/status-badge';
 import { getActiveCycleDashboard, writeAudit, type DashboardRow } from '@/lib/data/client';
 import { summarise, executiveSummary, displayPercent, isSubmitted } from '@/lib/report';
 import { calculateKpiRating, calculateRating, combineRatings, displayRating, type KpiRatingInput, type RatingInput } from '@/lib/pdr-rating';
+import { normalizeMidYearReview } from '@/lib/mid-year-review';
+import { reviewModeFromSearch } from '@/lib/review-mode';
 import './report.css';
 
 const workflowLabels: Record<string,string> = {
@@ -37,13 +39,14 @@ export default function ReportsPage() {
   const [exporting,setExporting] = useState(false);
   const [asOf,setAsOf] = useState('');
   const [draft,setDraft] = useState<{title:string;body:string}|null>(null);
+  const [reviewMode,setReviewMode]=useState<'mid-year'|'year-end'>('year-end');
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try { const result = await getActiveCycleDashboard(); setRows(result.rows); setCycle(result.cycle); setAsOf(new Date().toLocaleString('en-MY',{timeZone:'Asia/Kuala_Lumpur'}) + ' MYT'); }
     catch(cause) { setRows([]); setCycle(null); setError(cause instanceof Error ? cause.message : 'Could not load report.'); }
     finally { setLoading(false); }
   },[]);
-  useEffect(() => { void load(); },[load]);
+  useEffect(() => { setReviewMode(reviewModeFromSearch(window.location.search)); void load(); },[load]);
   const s = useMemo(() => summarise(rows),[rows]);
   const summary = cycle ? executiveSummary(cycle.name,s) : '';
   const outstanding = rows.filter(r => !isSubmitted(r)).sort((a,b) => Number(b.derived_status==='overdue')-Number(a.derived_status==='overdue') || a.staff.full_name.localeCompare(b.staff.full_name));
@@ -82,8 +85,8 @@ export default function ReportsPage() {
     } catch { setError('Could not export the report. Please retry.'); }
     finally { setExporting(false); }
   }
-  return <AppShell title="Management report" subtitle="Appraisal completion, performance profile and management actions">
-    <div className="management-report">
+  return <AppShell title={reviewMode==='mid-year'?"Mid-Year management report":"Management report"} subtitle={reviewMode==='mid-year'?"Discussion completion, approval progress and development follow-up":"Appraisal completion, performance profile and management actions"}>
+    {reviewMode==='mid-year'?<MidYearManagementReport rows={rows} cycle={cycle} loading={loading} error={error} asOf={asOf} reload={load}/>:<div className="management-report">
     {error && <p role="alert" className="form-error page-error">{error} <button className="row-action" onClick={load}>Retry</button></p>}
     {loading ? <div className="state-card">Loading management report…</div> : !cycle ? <div className="state-card"><h2>{error?'Report unavailable':'No active cycle'}</h2><p>{error?'Refresh to try again.':'Activate an appraisal cycle to prepare a management report.'}</p></div> : <>
       <div className="report-toolbar"><span>Internal · Management review</span><div><button className="button button-secondary" onClick={load}>Refresh data</button><button className="button button-secondary" type="button" title="Open the print window to print this report or save it as a PDF" onClick={()=>window.print()}>Export / Print PDF</button><button className="button" onClick={exportReport} disabled={exporting||!rows.length}>{exporting?'Preparing workbook…':'Export management Excel'}</button></div></div>
@@ -103,6 +106,27 @@ export default function ReportsPage() {
       </>}
       <footer className="report-method"><strong>Report basis</strong><p>Active-cycle appraisal records only; the population has not been independently reconciled against the staff directory. Submitted includes late receipts. On-time rate = on-time receipts ÷ all received submissions. Rating shares use recognised ratings on submitted records only. N/A indicates no denominator. Percentages are rounded and may not total 100%. No historical comparison is included. Refresh before your meeting.</p><p>Internal management review · Contains staff appraisal information.</p></footer>
     </>}
-    </div>
+    </div>}
   </AppShell>;
+}
+
+function MidYearManagementReport({rows,cycle,loading,error,asOf,reload}:{rows:DashboardRow[];cycle:{id:string;name:string;due_date:string}|null;loading:boolean;error:string;asOf:string;reload:()=>Promise<void>}){
+  const [exporting,setExporting]=useState(false);
+  const details=useMemo(()=>rows.map(row=>({row,review:normalizeMidYearReview((row.form_data as Record<string,unknown>|null)?.midYearReview)})).sort((a,b)=>a.row.staff.full_name.localeCompare(b.row.staff.full_name)),[rows]);
+  const counts=useMemo(()=>({draft:details.filter(item=>['employee_draft','returned'].includes(item.review.workflow.stage)).length,manager:details.filter(item=>item.review.workflow.stage==='manager_review').length,hod:details.filter(item=>item.review.workflow.stage==='hod_endorsement').length,completed:details.filter(item=>item.review.workflow.stage==='completed').length}),[details]);
+  const total=details.length,outstanding=total-counts.completed,completion=total?Math.round(counts.completed/total*100):0;
+  const departments=useMemo(()=>[...new Set(details.map(item=>item.row.staff.department?.trim()||'Unassigned'))].map(name=>{const group=details.filter(item=>(item.row.staff.department?.trim()||'Unassigned')===name);const completed=group.filter(item=>item.review.workflow.stage==='completed').length;return{name,total:group.length,completed,outstanding:group.length-completed,rate:group.length?Math.round(completed/group.length*100):0}}).sort((a,b)=>b.outstanding-a.outstanding||a.name.localeCompare(b.name)),[details]);
+  async function exportMidYear(){if(!cycle)return;setExporting(true);try{const XLSX=await import('xlsx');const book=XLSX.utils.book_new();const sheet=XLSX.utils.aoa_to_sheet([['Employee ID','Employee name','Department','Position','Workflow stage','Discussion date','Employee acknowledgement','Manager acknowledgement','N+1 submitted','N+2 endorsed'],...details.map(({row,review})=>[row.staff.employee_id,row.staff.full_name,row.staff.department||'Unassigned',row.staff.position||'',workflowLabels[review.workflow.stage]||statusLabel(review.workflow.stage),review.particulars.reviewDiscussionDate,review.acknowledgement.employeeConfirmed?review.acknowledgement.employeeDate||'Confirmed':'Pending',review.acknowledgement.managerConfirmed?review.acknowledgement.managerDate||'Confirmed':'Pending',review.workflow.managerSubmittedAt||'',review.workflow.hodEndorsedAt||''])]);sheet['!cols']=[18,28,24,26,28,18,24,24,22,22].map(wch=>({wch}));XLSX.utils.book_append_sheet(book,sheet,'Mid-Year status');XLSX.writeFile(book,'2026-mid-year-review-management-report.xlsx');void writeAudit('report_exported','appraisal_cycle',cycle.id,{rows:rows.length,format:'mid-year-management-workbook'}).catch(()=>{});}finally{setExporting(false)}}
+  return <div className="management-report">
+    {error&&<p role="alert" className="form-error page-error">{error} <button className="row-action" onClick={reload}>Retry</button></p>}
+    {loading?<div className="state-card">Loading Mid-Year management report…</div>:!cycle?<div className="state-card"><h2>No active review year</h2><p>Activate the review year before monitoring Mid-Year Reviews.</p></div>:<>
+      <div className="report-toolbar"><span>Internal · Mid-Year management review</span><div><button className="button button-secondary" onClick={reload}>Refresh data</button><button className="button button-secondary" type="button" onClick={()=>window.print()}>Export / Print PDF</button><button className="button" onClick={exportMidYear} disabled={exporting||!rows.length}>{exporting?'Preparing workbook…':'Export Mid-Year Excel'}</button></div></div>
+      <section className="report-hero"><div><p className="eyebrow">Mid-Year review</p><h2>2026 Mid-Year Performance and Development Review</h2><p>Data refreshed {asOf}</p></div><strong className="review-label">{!total?'No records':outstanding?'Follow-up required':'Completed'}</strong></section>
+      <section className="management-metrics" aria-label="Mid-Year indicators">{[['Completion',`${completion}%`,`${counts.completed} of ${total} completed`],['Employee action',String(counts.draft),'Draft or returned'],['N+1 / N+2 review',String(counts.manager+counts.hod),`${counts.manager} with N+1 · ${counts.hod} with N+2`],['Completed / HR',String(counts.completed),'Governance process completed']].map(([label,value,note])=><div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</section>
+      <section className="management-summary"><p className="eyebrow">01 / Management position</p><h2>Mid-Year progress at a glance</h2><p>{counts.completed} of {total} Mid-Year Reviews have completed the employee, N+1, applicable N+2 and HR governance route. {outstanding?`${outstanding} reviews still require employee or reviewer action.`:'All recorded Mid-Year Reviews are complete.'} This report tracks discussion completion and development follow-up; it does not contain performance ratings.</p></section>
+      <section className="table-card management-section"><div className="section-heading"><div><p className="eyebrow">02 / Department accountability</p><h2>Completion by department</h2></div></div><div className="table-wrap"><table><thead><tr>{['Department','Employees','Completed','Outstanding','Completion'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{departments.map(department=><tr key={department.name}><td><strong>{department.name}</strong></td><td>{department.total}</td><td>{department.completed}</td><td>{department.outstanding}</td><td><strong>{department.rate}%</strong><div className="mini-progress"><i style={{width:`${department.rate}%`}}/></div></td></tr>)}</tbody></table></div></section>
+      <section className="table-card management-section"><div className="section-heading"><div><p className="eyebrow">03 / Employee register</p><h2>Mid-Year workflow status</h2><p className="section-description">Separate Mid-Year status using the same employee, N+1, N+2 and HR governance as Year-End.</p></div></div><div className="table-wrap"><table><thead><tr>{['Employee','Department','Workflow stage','Discussion date','Employee acknowledgement','Manager acknowledgement','Action'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>{details.map(({row,review})=><tr key={row.id}><td><strong>{row.staff.full_name}</strong><small>{row.staff.employee_id}<br/>{row.staff.position||'Position not recorded'}</small></td><td>{row.staff.department||'Unassigned'}</td><td>{workflowLabels[review.workflow.stage]||statusLabel(review.workflow.stage)}</td><td>{dateLabel(review.particulars.reviewDiscussionDate)}</td><td>{review.acknowledgement.employeeConfirmed?dateLabel(review.acknowledgement.employeeDate):'Pending'}</td><td>{review.acknowledgement.managerConfirmed?dateLabel(review.acknowledgement.managerDate):'Pending'}</td><td><a className="row-action" href={`/pdr?review=mid-year&submission=${row.id}`}>Open review</a></td></tr>)}</tbody></table></div></section>
+      <footer className="report-method"><strong>Report basis</strong><p>Mid-Year discussion records stored separately from Year-End form content. Completion means the review reached HR through the configured N+1 and N+2 governance route. No performance ratings are included.</p></footer>
+    </>}
+  </div>
 }
