@@ -15,6 +15,7 @@ test("performance expectation starts with employee then direct superior only",()
   const form=createDefaultPerformanceExpectation();
   assert.equal(form.workflow.stage,"employee_draft");
   assert.equal(form.selectedLevel,"");
+  assert.equal(form.jobDescriptionChanged,null);
   assert.equal(form.jobDescription,null);
   assert.deepEqual(Object.keys(form.workflow).sort(),["employeeSubmittedAt","managerCompletedAt","returnReason","returnedAt","stage"].sort());
 });

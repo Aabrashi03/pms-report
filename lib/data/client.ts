@@ -127,7 +127,9 @@ export async function savePerformanceExpectation(input:{cycleId:string;staffId:s
   if(isSuperior&&current.workflow.stage!=="superior_review")throw new Error("The employee must submit this Performance Expectation before the direct superior can update it.");
   if(isEmployee&&!['employee_draft','superior_review'].includes(next))throw new Error("Employees can only save or submit to their direct superior.");
   if(isSuperior&&!['superior_review','returned','completed'].includes(next))throw new Error("The direct superior can return or complete this form.");
-  if(next==="superior_review"&&(!input.data.selectedLevel||!hasValidJobDescription(input.data.jobDescription)))throw new Error("Choose the correct expectation level and attach a valid PDF, DOC or DOCX Job Description (maximum 2 MB) before submitting.");
+  if(next==="superior_review"&&!input.data.selectedLevel)throw new Error("Choose the correct expectation level before submitting.");
+  if(next==="superior_review"&&input.data.jobDescriptionChanged===null)throw new Error("Confirm whether the Job Description has changed before submitting.");
+  if(next==="superior_review"&&input.data.jobDescriptionChanged&&!hasValidJobDescription(input.data.jobDescription))throw new Error("Attach the revised Job Description as a valid PDF, DOC or DOCX file (maximum 2 MB) before submitting.");
   const now=new Date().toISOString();const safe:PerformanceExpectationData={...input.data,acknowledgement:{...input.data.acknowledgement},workflow:{...current.workflow,stage:next,returnReason:input.returnReason?.trim()||"",returnedAt:input.returnReason?now:""}};
   if(next==="superior_review"&&current.workflow.stage!=="superior_review")safe.workflow.employeeSubmittedAt=now;
   if(next==="completed")safe.workflow.managerCompletedAt=now;

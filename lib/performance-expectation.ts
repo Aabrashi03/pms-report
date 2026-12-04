@@ -3,6 +3,7 @@ export type ExpectationWorkflowStage="employee_draft"|"superior_review"|"returne
 export type JobDescriptionAttachment={name:string;type:string;size:number;dataUrl:string;uploadedAt:string};
 export type PerformanceExpectationData={
   selectedLevel:ExpectationLevel|"";
+  jobDescriptionChanged:boolean|null;
   jobDescription:JobDescriptionAttachment|null;
   expectationDate:string;
   discussionNotes:string;
@@ -43,6 +44,6 @@ export function expectationLevel(category:string|null|undefined):ExpectationLeve
 export function expectationLevelLabel(level:ExpectationLevel){return level==="senior-management"?"Senior Management (Director)":level==="managerial"?"Managerial":level==="non-executive"?"Non-Executive":"Executive"}
 export function expectationsForLevel(level:ExpectationLevel){return performanceExpectations.filter(row=>!(row.group.startsWith("5.")&&!["senior-management","managerial"].includes(level))).map(row=>({group:row.group,competency:row.competency,expectation:row.levels[level]}))}
 export function hasValidJobDescription(value:JobDescriptionAttachment|null|undefined){const extension=value?.name.split('.').pop()?.toLowerCase();return !!value&&!!extension&&['pdf','doc','docx'].includes(extension)&&value.size>0&&value.size<=2*1024*1024&&value.dataUrl.startsWith('data:')&&value.dataUrl.includes(';base64,')}
-export function createDefaultPerformanceExpectation():PerformanceExpectationData{return{selectedLevel:"",jobDescription:null,expectationDate:"",discussionNotes:"",acknowledgement:{employeeConfirmed:false,employeeDate:"",managerConfirmed:false,managerDate:""},workflow:{stage:"employee_draft",employeeSubmittedAt:"",managerCompletedAt:"",returnReason:"",returnedAt:""}}}
+export function createDefaultPerformanceExpectation():PerformanceExpectationData{return{selectedLevel:"",jobDescriptionChanged:null,jobDescription:null,expectationDate:"",discussionNotes:"",acknowledgement:{employeeConfirmed:false,employeeDate:"",managerConfirmed:false,managerDate:""},workflow:{stage:"employee_draft",employeeSubmittedAt:"",managerCompletedAt:"",returnReason:"",returnedAt:""}}}
 export function normalizePerformanceExpectation(value:unknown):PerformanceExpectationData{const base=createDefaultPerformanceExpectation();if(!value||typeof value!=="object"||Array.isArray(value))return base;const stored=value as Partial<PerformanceExpectationData>;return{...base,...stored,acknowledgement:{...base.acknowledgement,...stored.acknowledgement},workflow:{...base.workflow,...stored.workflow}}}
 export function mergePerformanceExpectationIntoForm(currentForm:unknown,expectation:PerformanceExpectationData):Record<string,unknown>{const form=currentForm&&typeof currentForm==="object"&&!Array.isArray(currentForm)?currentForm as Record<string,unknown>:{};return{...form,performanceExpectation:expectation}}
