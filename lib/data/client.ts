@@ -4,12 +4,14 @@ import { deriveStatus, type SubmissionStatus } from "./types";
 import { hasSeparateHod } from "@/lib/workflow-route";
 import { restrictPdrChanges } from "@/lib/pdr-form-data";
 import { mergeMidYearReviewIntoForm, normalizeMidYearReview, restrictMidYearChanges, type MidYearReviewData, type MidYearRole } from "@/lib/mid-year-review";
+import { mergePerformanceExpectationIntoForm, normalizePerformanceExpectation, type ExpectationWorkflowStage, type PerformanceExpectationData } from "@/lib/performance-expectation";
 
 export type StaffRecord = { id: string; employee_id: string; full_name: string; email: string | null; department: string | null; position: string | null; category: string | null; manager_email: string | null; hod_name: string | null; hod_email?: string | null; head_of_division: string | null; head_of_division_email?: string | null; is_manager: boolean; is_confirmation_staff: boolean; account_invited_at?: string | null; account_activated_at?: string | null };
 export type WorkflowStage = "employee_draft" | "returned" | "manager_review" | "hod_endorsement" | "hr_review" | "completed";
 export type SubmissionRecord = { id: string; cycle_id: string; staff_id: string; status: SubmissionStatus; submission_date: string | null; rating: string | null; reviewer_name: string | null; comments: string | null; workflow_stage?: WorkflowStage; employee_submitted_at?: string | null; manager_submitted_at?: string | null; hod_endorsed_at?: string | null; hr_reviewed_at?: string | null; form_data?: Record<string, unknown> | null };
 export type DashboardRow = SubmissionRecord & { staff: StaffRecord; derived_status: SubmissionStatus };
 export type MidYearReviewRecord = { id: string; cycle_id: string; staff_id: string; status: "draft" | "completed"; review_data: MidYearReviewData };
+export type PerformanceExpectationRecord = { id: string; cycle_id: string; staff_id: string; expectation_data: PerformanceExpectationData };
 
 export async function getActiveCycleDashboard() {
   const supabase = createClient();
@@ -103,6 +105,35 @@ export async function saveMidYearReview(input: { cycleId: string; staffId: strin
   let notificationSent:boolean|null=null;
   if(workflowStage!==currentStage){try{const response=await fetch("/api/notifications/workflow",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({submissionId:existing.id,fromStage:currentStage,toStage:workflowStage,reason:input.returnReason||"",reviewType:"mid-year"})});const notification=await response.json() as {sent?:boolean};notificationSent=!!notification.sent;}catch{notificationSent=false;}}
   return { id: result.data.id as string, status, data: safeData, notificationSent };
+}
+
+export async function getPerformanceExpectation(cycleId:string,staffId:string):Promise<PerformanceExpectationRecord|null>{
+  await requireTeamId();
+  const {data,error}=await createClient().from("appraisal_submissions").select("id,cycle_id,staff_id,form_data").eq("cycle_id",cycleId).eq("staff_id",staffId).maybeSingle();
+  if(error)throw new Error(error.message);if(!data)return null;
+  return{id:data.id,cycle_id:data.cycle_id,staff_id:data.staff_id,expectation_data:normalizePerformanceExpectation((data.form_data as Record<string,unknown>|null)?.performanceExpectation)};
+}
+
+export async function savePerformanceExpectation(input:{cycleId:string;staffId:string;data:PerformanceExpectationData;workflowStage?:ExpectationWorkflowStage;returnReason?:string}){
+  await requireTeamId();const supabase=createClient();const {data:{user}}=await supabase.auth.getUser();const email=user?.email?.trim().toLowerCase();
+  const {data:existing,error}=await supabase.from("appraisal_submissions").select("id,form_data,staff!appraisal_submissions_staff_id_fkey!inner(email,manager_email)").eq("cycle_id",input.cycleId).eq("staff_id",input.staffId).single();
+  if(error||!existing)throw new Error("The employee expectation record could not be loaded.");
+  const staff=(Array.isArray(existing.staff)?existing.staff[0]:existing.staff) as Pick<StaffRecord,"email"|"manager_email">;
+  const isEmployee=!!email&&email===staff.email?.trim().toLowerCase(),isSuperior=!!email&&email===staff.manager_email?.trim().toLowerCase();
+  const currentForm=(existing.form_data&&typeof existing.form_data==="object"&&!Array.isArray(existing.form_data)?existing.form_data:{}) as Record<string,unknown>;
+  const current=normalizePerformanceExpectation(currentForm.performanceExpectation);const next=input.workflowStage||current.workflow.stage;
+  if(!isEmployee&&!isSuperior)throw new Error("Only the employee or assigned direct superior can update this Performance Expectation.");
+  if(isEmployee&&!['employee_draft','returned'].includes(current.workflow.stage))throw new Error("This Performance Expectation is with your direct superior and is read-only.");
+  if(isSuperior&&current.workflow.stage!=="superior_review")throw new Error("The employee must submit this Performance Expectation before the direct superior can update it.");
+  if(isEmployee&&!['employee_draft','superior_review'].includes(next))throw new Error("Employees can only save or submit to their direct superior.");
+  if(isSuperior&&!['superior_review','returned','completed'].includes(next))throw new Error("The direct superior can return or complete this form.");
+  const now=new Date().toISOString();const safe:PerformanceExpectationData={...input.data,acknowledgement:{...input.data.acknowledgement},workflow:{...current.workflow,stage:next,returnReason:input.returnReason?.trim()||"",returnedAt:input.returnReason?now:""}};
+  if(next==="superior_review"&&current.workflow.stage!=="superior_review")safe.workflow.employeeSubmittedAt=now;
+  if(next==="completed")safe.workflow.managerCompletedAt=now;
+  const result=await supabase.from("appraisal_submissions").update({form_data:mergePerformanceExpectationIntoForm(currentForm,safe),updated_at:now}).eq("id",existing.id).select("id").single();
+  if(result.error)throw new Error("The Performance Expectation could not be saved. Please retry.");
+  await writeAudit(input.returnReason?"performance_expectation_returned":"performance_expectation_saved","performance_expectation",existing.id,{staff_id:input.staffId,workflow_stage:next,from_stage:current.workflow.stage});
+  return{id:existing.id as string,data:safe};
 }
 
 export async function saveSubmission(input: { id?: string; cycleId: string; staffId: string; dueDate: string; submissionDate: string | null; rating: string | null; reviewerName: string | null; comments: string | null }) {
