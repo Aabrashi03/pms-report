@@ -3,11 +3,13 @@ import { createClient } from "@/lib/supabase/client";
 import { deriveStatus, type SubmissionStatus } from "./types";
 import { hasSeparateHod } from "@/lib/workflow-route";
 import { restrictPdrChanges } from "@/lib/pdr-form-data";
+import { mergeMidYearReviewIntoForm, normalizeMidYearReview, restrictMidYearChanges, type MidYearReviewData, type MidYearRole } from "@/lib/mid-year-review";
 
 export type StaffRecord = { id: string; employee_id: string; full_name: string; email: string | null; department: string | null; position: string | null; category: string | null; manager_email: string | null; hod_name: string | null; hod_email?: string | null; head_of_division: string | null; head_of_division_email?: string | null; is_manager: boolean; is_confirmation_staff: boolean; account_invited_at?: string | null; account_activated_at?: string | null };
 export type WorkflowStage = "employee_draft" | "returned" | "manager_review" | "hod_endorsement" | "hr_review" | "completed";
 export type SubmissionRecord = { id: string; cycle_id: string; staff_id: string; status: SubmissionStatus; submission_date: string | null; rating: string | null; reviewer_name: string | null; comments: string | null; workflow_stage?: WorkflowStage; employee_submitted_at?: string | null; manager_submitted_at?: string | null; hod_endorsed_at?: string | null; hr_reviewed_at?: string | null; form_data?: Record<string, unknown> | null };
 export type DashboardRow = SubmissionRecord & { staff: StaffRecord; derived_status: SubmissionStatus };
+export type MidYearReviewRecord = { id: string; cycle_id: string; staff_id: string; status: "draft" | "completed"; review_data: MidYearReviewData };
 
 export async function getActiveCycleDashboard() {
   const supabase = createClient();
@@ -58,6 +60,31 @@ export async function savePdrForm(id: string, formData: Record<string, unknown>,
     }catch{notificationSent=false;}
   }
   return {notificationSent};
+}
+
+export async function getMidYearReview(cycleId: string, staffId: string): Promise<MidYearReviewRecord | null> {
+  await requireTeamId();
+  const { data, error } = await createClient().from("appraisal_submissions").select("id,cycle_id,staff_id,form_data").eq("cycle_id", cycleId).eq("staff_id", staffId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const reviewData=normalizeMidYearReview((data.form_data as Record<string,unknown>|null)?.midYearReview);
+  const status=reviewData.acknowledgement.employeeConfirmed&&reviewData.acknowledgement.managerConfirmed?"completed":"draft";
+  return { id:data.id,cycle_id:data.cycle_id,staff_id:data.staff_id,status,review_data:reviewData };
+}
+
+export async function saveMidYearReview(input: { cycleId: string; staffId: string; data: MidYearReviewData; role: MidYearRole }) {
+  const teamId = await requireTeamId();
+  if (!teamId) throw new Error("Sign in through the company workspace to save the Mid-Year Review.");
+  const supabase = createClient();
+  const { data: existing, error: loadError } = await supabase.from("appraisal_submissions").select("id,form_data").eq("cycle_id", input.cycleId).eq("staff_id", input.staffId).single();
+  if (loadError || !existing) throw new Error("The employee review record could not be loaded.");
+  const currentForm=(existing.form_data&&typeof existing.form_data==="object"&&!Array.isArray(existing.form_data)?existing.form_data:{}) as Record<string,unknown>;
+  const safeData = restrictMidYearChanges(currentForm.midYearReview, input.data, input.role);
+  const status = safeData.acknowledgement.employeeConfirmed && safeData.acknowledgement.managerConfirmed ? "completed" : "draft";
+  const result = await supabase.from("appraisal_submissions").update({ form_data:mergeMidYearReviewIntoForm(currentForm,safeData),updated_at:new Date().toISOString() }).eq("id", existing.id).select("id").single();
+  if (result.error) throw new Error("The Mid-Year Review could not be saved. Please retry.");
+  await writeAudit("mid_year_review_saved", "mid_year_review", result.data.id, { staff_id: input.staffId, status });
+  return { id: result.data.id as string, status, data: safeData };
 }
 
 export async function saveSubmission(input: { id?: string; cycleId: string; staffId: string; dueDate: string; submissionDate: string | null; rating: string | null; reviewerName: string | null; comments: string | null }) {
